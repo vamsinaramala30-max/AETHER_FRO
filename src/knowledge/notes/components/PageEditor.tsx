@@ -61,10 +61,13 @@ export const PageEditor: React.FC<PageEditorProps> = ({ page, onSaved, onDeleted
     setIsFavorite(page.isFavorite);
     setSaveStatus('idle');
     setAiResult(null);
+    const sanitizedContent = page.formattedContent
+      ? sanitizeRichHtml(page.formattedContent)
+      : '';
     if (editorRef.current) {
-      editorRef.current.innerHTML = page.formattedContent || escapeToHtml(page.content) || '';
+      editorRef.current.innerHTML = sanitizedContent || escapeToHtml(page.content) || '';
     }
-    lastSavedHtmlRef.current = page.formattedContent || page.content || '';
+    lastSavedHtmlRef.current = sanitizedContent || page.content || '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page.id]);
 
@@ -133,7 +136,12 @@ export const PageEditor: React.FC<PageEditorProps> = ({ page, onSaved, onDeleted
   const insertLink = () => {
     const url = window.prompt('Link URL');
     if (!url) return;
-    exec('createLink', url);
+    const trimmed = url.trim();
+    if (!isSafeUrl(trimmed)) {
+      window.alert('Only http://, https://, and mailto: links are allowed.');
+      return;
+    }
+    exec('createLink', trimmed);
   };
 
   const toggleFavorite = async () => {
@@ -351,7 +359,7 @@ export const PageEditor: React.FC<PageEditorProps> = ({ page, onSaved, onDeleted
           document.execCommand(
             'insertHTML',
             false,
-            `<a href="/api/v1/uploads/${file.id}/preview">📎 ${file.filename}</a>`,
+            buildAttachmentHtml(file),
           );
           handleContentInput();
           setIsAttachOpen(false);
@@ -410,6 +418,125 @@ const SaveIndicator: React.FC<{ status: SaveStatus; onRetry: () => void }> = ({ 
 
 function escapeToHtml(plain: string): string {
   const div = document.createElement('div');
-  div.innerText = plain;
+  div.textContent = plain;
   return div.innerHTML;
+}
+
+export function buildAttachmentHtml(file: Pick<StorageFile, 'id' | 'filename'>): string {
+  const safeId = encodeURIComponent(String(file.id || ''));
+  const safeName = escapeToHtml(String(file.filename || ''));
+  return `<a href="/api/v1/uploads/${safeId}/preview">📎 ${safeName}</a>`;
+}
+
+const ALLOWED_HTML_TAGS = new Set([
+  'A', 'B', 'BLOCKQUOTE', 'BR', 'CODE', 'DIV', 'EM', 'H1', 'H2', 'H3', 'H4', 'HR',
+  'I', 'INPUT', 'LI', 'OL', 'P', 'PRE', 'S', 'SPAN', 'STRIKE', 'STRONG', 'SUB', 'SUP',
+  'TABLE', 'TBODY', 'TD', 'TH', 'THEAD', 'TR', 'U', 'UL',
+]);
+
+const ALLOWED_ATTRS_BY_TAG: Record<string, Set<string>> = {
+  A: new Set(['href', 'title', 'target', 'rel']),
+  INPUT: new Set(['type', 'checked', 'disabled', 'style']),
+  TABLE: new Set(['style']),
+  TD: new Set(['style', 'colspan', 'rowspan']),
+  TH: new Set(['style', 'colspan', 'rowspan']),
+};
+
+const ALLOWED_STYLE_PROPERTIES = new Set([
+  'border',
+  'border-collapse',
+  'margin',
+  'margin-right',
+  'padding',
+]);
+
+const UNSAFE_CSS_VALUE_RE = /\\|\/\*|url\s*\(|expression\s*\(|javascript:|vbscript:|data:|behavior:|@import/i;
+
+function sanitizeStyleAttribute(rawStyle: string): string {
+  if (!rawStyle || rawStyle.includes('\\') || rawStyle.includes('/*')) return '';
+  const safeDeclarations: string[] = [];
+  for (const part of rawStyle.split(';')) {
+    const colonIdx = part.indexOf(':');
+    if (colonIdx === -1) continue;
+    const prop = part.slice(0, colonIdx).trim().toLowerCase();
+    const val = part.slice(colonIdx + 1).trim();
+    if (!prop || !val) continue;
+    if (!ALLOWED_STYLE_PROPERTIES.has(prop)) continue;
+    if (UNSAFE_CSS_VALUE_RE.test(val)) continue;
+    safeDeclarations.push(`${prop}: ${val}`);
+  }
+  return safeDeclarations.join('; ');
+}
+
+export function isSafeUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeRichHtml(html: string): string {
+  if (!html) return '';
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const walk = (node: Node): void => {
+    const children = Array.from(node.childNodes);
+    for (const child of children) {
+      if (child.nodeType === Node.COMMENT_NODE) {
+        child.remove();
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      const el = child as HTMLElement;
+      const tag = el.tagName.toUpperCase();
+
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED' || tag === 'SVG' || tag === 'MATH' || tag === 'LINK' || tag === 'META' || tag === 'BASE' || tag === 'FORM') {
+        el.remove();
+        continue;
+      }
+
+      if (!ALLOWED_HTML_TAGS.has(tag)) {
+        const frag = doc.createDocumentFragment();
+        walk(el);
+        while (el.firstChild) frag.appendChild(el.firstChild);
+        el.replaceWith(frag);
+        continue;
+      }
+
+      const allowedAttrs = ALLOWED_ATTRS_BY_TAG[tag] || new Set<string>();
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith('on') || !allowedAttrs.has(name)) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === 'href' && !isSafeUrl(attr.value)) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === 'style') {
+          const cleanStyle = sanitizeStyleAttribute(attr.value);
+          if (cleanStyle) {
+            el.setAttribute('style', cleanStyle);
+          } else {
+            el.removeAttribute('style');
+          }
+          continue;
+        }
+      }
+      if (tag === 'INPUT') {
+        el.setAttribute('type', 'checkbox');
+      }
+      if (tag === 'A' && el.getAttribute('target') === '_blank') {
+        el.setAttribute('rel', 'noopener noreferrer');
+      }
+      walk(el);
+    }
+  };
+  walk(doc.body);
+  return doc.body.innerHTML;
 }
