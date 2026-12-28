@@ -177,7 +177,7 @@ export const NotesPage: React.FC = () => {
   };
 
   const handlePageSaved = (updated: Page) => {
-    setSelectedPage(updated);
+    setSelectedPage((prev) => (prev?.id === updated.id ? updated : prev));
     setPages((prev) => {
       const exists = prev.some((p) => p.id === updated.id);
       return exists ? prev.map((p) => (p.id === updated.id ? updated : p)) : prev;
@@ -286,7 +286,12 @@ export const NotesPage: React.FC = () => {
               onToggleFavorite={handleToggleFavorite}
             />
             {selectedPage ? (
-              <PageEditor page={selectedPage} onSaved={handlePageSaved} onDeleted={handleDeletePage} />
+              <PageEditor
+                key={selectedPage.id}
+                page={selectedPage}
+                onSaved={handlePageSaved}
+                onDeleted={handleDeletePage}
+              />
             ) : (
               <div className="flex flex-col items-center justify-center text-center">
                 <BookOpen className="mb-3 h-10 w-10 text-[var(--notes-muted)]" />
@@ -358,7 +363,12 @@ export const NotesPage: React.FC = () => {
               )}
               {mobilePane === 'editor' &&
                 (selectedPage ? (
-                  <PageEditor page={selectedPage} onSaved={handlePageSaved} onDeleted={handleDeletePage} />
+                  <PageEditor
+                    key={selectedPage.id}
+                    page={selectedPage}
+                    onSaved={handlePageSaved}
+                    onDeleted={handleDeletePage}
+                  />
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center text-center">
                     <BookOpen className="mb-3 h-10 w-10 text-[var(--notes-muted)]" />

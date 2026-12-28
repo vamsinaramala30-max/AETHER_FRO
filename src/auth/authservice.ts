@@ -1,9 +1,11 @@
 import { authApi, AuthApiResult, UserDTO } from '../api/auth.api';
 import { authConfig } from '../config/auth.config';
 import { normalizeUserProfile } from './userProfile';
-import { ApiError, getOrStartRefresh, purgeAllStoredAuth, resetAuthExpiredFlag } from '../api/client';
+import { ApiError, getOrStartRefresh, resetAuthExpiredFlag } from '../api/client';
 import { env } from '../config/environment';
 import { registerAuthInitPromise } from './authCoordinator';
+import { clearUserSession } from './clearUserSession';
+import { advanceSessionEpoch, getSessionEpoch } from './sessionEpoch';
 
 export interface AuthUser extends UserDTO {
   firstName?: string;
@@ -69,7 +71,7 @@ export function _resetSessionState(): void {
   currentSession = null;
   initializationPromise = null;
   registerAuthInitPromise(null);
-  clearStoredTokens();
+  clearUserSession();
 }
 
 function getStoredToken(key: string): string | null {
@@ -136,7 +138,7 @@ function setStoredTokens(
 }
 
 function clearStoredTokens(): void {
-  purgeAllStoredAuth();
+  clearUserSession();
 }
 
 function isTokenExpired(token: string): boolean {
@@ -202,14 +204,21 @@ async function buildUserFromResponse(response: AuthApiResult | UserDTO): Promise
 async function refreshSessionUsingRefreshToken(
   refreshToken: string,
 ): Promise<{ session: AuthSession | null; error: Error | null }> {
+  const startEpoch = getSessionEpoch();
   debugAuth('warn', 'TOKEN_REFRESH_STARTED (authservice)');
   try {
     const refreshResult = await getOrStartRefresh();
+    if (getSessionEpoch() !== startEpoch) {
+      return { session: null, error: null };
+    }
     if (!refreshResult.accessToken || refreshResult.isAuthError) {
       throw new Error('Refresh operation did not return a valid access token');
     }
 
     const user = await buildUserFromResponse(await authApi.getCurrentUser());
+    if (getSessionEpoch() !== startEpoch) {
+      return { session: null, error: null };
+    }
     const activeRefreshToken = getStoredRefreshToken() || refreshToken;
     setStoredTokens(
       { accessToken: refreshResult.accessToken, refreshToken: activeRefreshToken },
@@ -222,6 +231,9 @@ async function refreshSessionUsingRefreshToken(
     debugAuth('warn', 'TOKEN_REFRESH_SUCCESS (authservice)');
     return { session, error: null };
   } catch (error: unknown) {
+    if (getSessionEpoch() !== startEpoch) {
+      return { session: null, error: null };
+    }
     const isAuthError =
       error instanceof ApiError &&
       (error.status === 400 || error.status === 401 || error.status === 403 || error.status === 422);
@@ -255,6 +267,7 @@ async function refreshSessionUsingRefreshToken(
 }
 
 async function resolveSession(): Promise<{ session: AuthSession | null; error: Error | null }> {
+  const startEpoch = getSessionEpoch();
   debugAuth('info', 'AUTH_INIT - Resolving session...');
   const accessToken = getStoredAccessToken();
   const refreshToken = getStoredRefreshToken();
@@ -263,12 +276,18 @@ async function resolveSession(): Promise<{ session: AuthSession | null; error: E
   if (accessToken && !isTokenExpired(accessToken)) {
     try {
       const user = await buildUserFromResponse(await authApi.getCurrentUser());
+      if (getSessionEpoch() !== startEpoch) {
+        return { session: null, error: null };
+      }
       setStoredTokens({ accessToken, refreshToken: refreshToken || undefined }, user);
       const session = createSession(user, accessToken, refreshToken ?? undefined);
       currentSession = session;
       debugAuth('info', 'AUTH_RESTORED - Session active with valid access token');
       return { session, error: null };
     } catch (error: unknown) {
+      if (getSessionEpoch() !== startEpoch) {
+        return { session: null, error: null };
+      }
       const isAuthError =
         error instanceof ApiError &&
         (error.status === 401 ||
@@ -357,13 +376,21 @@ export const authService = {
     email: string,
     password: string,
   ): Promise<AuthResponse> {
+    const startEpoch = getSessionEpoch();
     try {
       const result = await authApi.register({ firstName, lastName, email, password });
+      if (getSessionEpoch() !== startEpoch) {
+        return { user: null, error: null };
+      }
       if (!result.tokens?.accessToken) {
         throw new Error('Registration response did not provide authentication tokens');
       }
 
       const user = await buildUserFromResponse(result.user ?? (await authApi.getCurrentUser()));
+      if (getSessionEpoch() !== startEpoch) {
+        return { user: null, error: null };
+      }
+      advanceSessionEpoch();
       setStoredTokens(result.tokens, user);
       const session = createSession(user, result.tokens.accessToken, result.tokens.refreshToken);
       notifyListeners('SIGNED_IN', session);
@@ -377,13 +404,21 @@ export const authService = {
   },
 
   async signIn(email: string, password: string): Promise<AuthResponse> {
+    const startEpoch = getSessionEpoch();
     try {
       const result = await authApi.login({ email, password });
+      if (getSessionEpoch() !== startEpoch) {
+        return { user: null, error: null };
+      }
       if (!result.tokens?.accessToken) {
         throw new Error('Login did not return a valid access token');
       }
 
       const user = await buildUserFromResponse(result.user ?? (await authApi.getCurrentUser()));
+      if (getSessionEpoch() !== startEpoch) {
+        return { user: null, error: null };
+      }
+      advanceSessionEpoch();
       setStoredTokens(result.tokens, user);
       const session = createSession(user, result.tokens.accessToken, result.tokens.refreshToken);
       notifyListeners('SIGNED_IN', session);
@@ -408,15 +443,22 @@ export const authService = {
   },
 
   async handleGoogleCallbackToken(token: string, refreshToken?: string): Promise<AuthResponse> {
+    const startEpoch = getSessionEpoch();
     try {
       setStoredTokens({ accessToken: token, refreshToken: refreshToken || undefined });
       const user = await buildUserFromResponse(await authApi.getCurrentUser());
+      if (getSessionEpoch() !== startEpoch) {
+        return { user: null, error: null };
+      }
+      advanceSessionEpoch();
       setStoredTokens({ accessToken: token, refreshToken: refreshToken || undefined }, user);
       const session = createSession(user, token, refreshToken || undefined);
       notifyListeners('SIGNED_IN', session);
       return { user, error: null };
     } catch (error: unknown) {
-      clearStoredTokens();
+      if (getSessionEpoch() === startEpoch) {
+        clearStoredTokens();
+      }
       return {
         user: null,
         error:
@@ -427,7 +469,16 @@ export const authService = {
     }
   },
 
+  clearLocalSession(): void {
+    clearUserSession();
+    currentSession = null;
+    initializationPromise = null;
+    registerAuthInitPromise(null);
+    notifyListeners('SIGNED_OUT', null);
+  },
+
   async signOut(): Promise<{ error: Error | null }> {
+    const startEpoch = getSessionEpoch();
     try {
       const accessToken = getStoredAccessToken();
       if (accessToken) {
@@ -441,9 +492,9 @@ export const authService = {
         error: error instanceof Error ? error : new Error('Logout failed'),
       };
     } finally {
-      clearStoredTokens();
-      currentSession = null;
-      notifyListeners('SIGNED_OUT', null);
+      if (getSessionEpoch() === startEpoch) {
+        this.clearLocalSession();
+      }
     }
   },
 

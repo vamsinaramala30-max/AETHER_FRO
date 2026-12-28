@@ -144,6 +144,7 @@ class RealtimeSocketClient {
   }
 
   public disconnect(): void {
+    this.currentWorkspaceId = null;
     if (this.socket) {
       this.socket.disconnect();
       this.socket = null;
