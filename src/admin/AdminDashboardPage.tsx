@@ -7,7 +7,7 @@ import {
   AdminAuditLogsResponse,
   AdminDatabaseStatus,
 } from '../api/admin.api';
-import { authConfig } from '../config/auth.config';
+import { authService } from '../auth/authservice';
 import { AetherSymbol } from '@/components/branding/AetherLogo';
 import {
   Shield,
@@ -162,12 +162,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch {
       // ignore logout network errors
     } finally {
-      localStorage.removeItem(authConfig.tokenKey);
-      localStorage.removeItem('aether-auth-token');
-      localStorage.removeItem('auth_token');
-      localStorage.removeItem(authConfig.refreshTokenKey);
-      localStorage.removeItem('aether_auth_user');
-      window.dispatchEvent(new CustomEvent('aether-auth-updated'));
+      authService.clearLocalSession();
       navigate('/admin/login', { replace: true });
     }
   };

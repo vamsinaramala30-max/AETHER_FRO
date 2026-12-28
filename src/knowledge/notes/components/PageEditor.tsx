@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Page, NotesAiAction, SaveStatus } from '../notes.types';
 import { notesService } from '../notesService';
+import { getSessionEpoch } from '@/auth/sessionEpoch';
 import {
   Bold,
   Italic,
@@ -40,6 +41,15 @@ const AI_ACTIONS: { action: NotesAiAction; label: string; modifiesContent: boole
   { action: 'CONTINUE_WRITING', label: 'Continue Writing', modifiesContent: true },
 ];
 
+interface PendingSaveSnapshot {
+  pageId: string;
+  title: string;
+  content: string;
+  formattedContent: string;
+  seq: number;
+  sessionEpoch: number;
+}
+
 export const PageEditor: React.FC<PageEditorProps> = ({ page, onSaved, onDeleted }) => {
   const [title, setTitle] = useState(page.title);
   const [isFavorite, setIsFavorite] = useState(page.isFavorite);
@@ -53,10 +63,93 @@ export const PageEditor: React.FC<PageEditorProps> = ({ page, onSaved, onDeleted
 
   const editorRef = useRef<HTMLDivElement>(null);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSnapshotRef = useRef<PendingSaveSnapshot | null>(null);
+  const latestSeqByPageRef = useRef<Map<string, number>>(new Map());
+  const activePageIdRef = useRef<string>(page.id);
+  const isMountedRef = useRef<boolean>(true);
   const lastSavedHtmlRef = useRef<string>(page.formattedContent || page.content || '');
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const persistSnapshot = useCallback(async (snapshot: PendingSaveSnapshot): Promise<void> => {
+    if (getSessionEpoch() !== snapshot.sessionEpoch) {
+      return;
+    }
+
+    const latestForPage = latestSeqByPageRef.current.get(snapshot.pageId) ?? 0;
+    if (snapshot.seq < latestForPage) {
+      return;
+    }
+
+    try {
+      const { page: saved, offline } = await notesService.savePage(snapshot.pageId, {
+        title: snapshot.title.trim() || 'Untitled Page',
+        content: snapshot.content,
+        formattedContent: snapshot.formattedContent,
+      });
+
+      if (getSessionEpoch() !== snapshot.sessionEpoch) {
+        return;
+      }
+
+      const currentLatest = latestSeqByPageRef.current.get(snapshot.pageId) ?? 0;
+      if (snapshot.seq < currentLatest) {
+        return;
+      }
+
+      if (pendingSnapshotRef.current?.pageId === snapshot.pageId && pendingSnapshotRef.current.seq === snapshot.seq) {
+        pendingSnapshotRef.current = null;
+      }
+
+      if (isMountedRef.current && activePageIdRef.current === snapshot.pageId) {
+        lastSavedHtmlRef.current = snapshot.formattedContent;
+        setSaveStatus(offline ? 'offline' : 'saved');
+      }
+
+      onSavedRef.current(saved);
+    } catch {
+      if (getSessionEpoch() !== snapshot.sessionEpoch) {
+        return;
+      }
+
+      const currentLatest = latestSeqByPageRef.current.get(snapshot.pageId) ?? 0;
+      if (snapshot.seq < currentLatest) {
+        return;
+      }
+
+      // Retain the failed snapshot so Retry (or page switch flush) will not lose edits.
+      if (!pendingSnapshotRef.current || pendingSnapshotRef.current.seq <= snapshot.seq) {
+        pendingSnapshotRef.current = snapshot;
+      }
+
+      if (isMountedRef.current && activePageIdRef.current === snapshot.pageId) {
+        setSaveStatus('error');
+      }
+    }
+  }, []);
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    const snapshot = pendingSnapshotRef.current;
+    if (!snapshot) return;
+    pendingSnapshotRef.current = null;
+    void persistSnapshot(snapshot);
+  }, [persistSnapshot]);
 
   // Load page content into the editor whenever the selected page changes.
+  // Flush any captured pending edit for the previous page before swapping DOM contents.
   useEffect(() => {
+    activePageIdRef.current = page.id;
     setTitle(page.title);
     setIsFavorite(page.isFavorite);
     setSaveStatus('idle');
@@ -68,27 +161,45 @@ export const PageEditor: React.FC<PageEditorProps> = ({ page, onSaved, onDeleted
       editorRef.current.innerHTML = sanitizedContent || escapeToHtml(page.content) || '';
     }
     lastSavedHtmlRef.current = sanitizedContent || page.content || '';
+
+    return () => {
+      flushPendingSave();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page.id]);
+  }, [page.id, flushPendingSave]);
 
   const scheduleSave = useCallback(
     (nextTitle: string) => {
-      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+
+      const nextSeq = (latestSeqByPageRef.current.get(page.id) ?? 0) + 1;
+      latestSeqByPageRef.current.set(page.id, nextSeq);
+
+      const rawHtml = editorRef.current?.innerHTML || '';
+      const safeHtml = sanitizeRichHtml(rawHtml);
+      const plain = editorRef.current?.innerText || '';
+
+      const snapshot: PendingSaveSnapshot = {
+        pageId: page.id,
+        title: nextTitle,
+        content: plain,
+        formattedContent: safeHtml,
+        seq: nextSeq,
+        sessionEpoch: getSessionEpoch(),
+      };
+      pendingSnapshotRef.current = snapshot;
       setSaveStatus('saving');
-      saveTimeoutRef.current = setTimeout(async () => {
-        const html = editorRef.current?.innerHTML || '';
-        const plain = editorRef.current?.innerText || '';
-        lastSavedHtmlRef.current = html;
-        const { page: saved, offline } = await notesService.savePage(page.id, {
-          title: nextTitle.trim() || 'Untitled Page',
-          content: plain,
-          formattedContent: html,
-        });
-        setSaveStatus(offline ? 'offline' : 'saved');
-        onSaved(saved);
+
+      saveTimeoutRef.current = setTimeout(() => {
+        saveTimeoutRef.current = null;
+        if (pendingSnapshotRef.current?.seq !== snapshot.seq) return;
+        void persistSnapshot(snapshot);
       }, 900);
     },
-    [page.id, onSaved],
+    [page.id, persistSnapshot],
   );
 
   const handleTitleChange = (value: string) => {
@@ -100,7 +211,19 @@ export const PageEditor: React.FC<PageEditorProps> = ({ page, onSaved, onDeleted
     scheduleSave(title);
   };
 
-  const retrySave = () => scheduleSave(title);
+  const retrySave = () => {
+    const failed = pendingSnapshotRef.current;
+    if (failed && failed.pageId === page.id) {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      setSaveStatus('saving');
+      void persistSnapshot(failed);
+      return;
+    }
+    scheduleSave(title);
+  };
 
   // Every button below calls a real formatting command against the
   // contentEditable surface — none of them are no-ops.

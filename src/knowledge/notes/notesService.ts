@@ -1,5 +1,6 @@
 // frontend/src/knowledge/notes/notesService.ts
 import { apiClient } from '@/api/client';
+import { getSessionEpoch } from '@/auth/sessionEpoch';
 import { triggerActivityUpdate } from '@/shared/activityEvents';
 import { Notebook, Section, Page, NotesAiAction, NotesAiResult, SearchResult } from './notes.types';
 
@@ -182,12 +183,15 @@ export const notesService = {
     id: string,
     updates: Partial<Pick<Page, 'title' | 'content' | 'formattedContent' | 'tags' | 'isPinned' | 'isFavorite'>>,
   ): Promise<{ page: Page; offline: boolean }> {
+    const startEpoch = getSessionEpoch();
     try {
       const res = await apiClient.patch<any>(`/knowledge/notes/${id}`, updates);
       const page = normalizePage(unwrap<any>(res));
-      const cache = readCache();
-      writeCache({ pages: cache.pages.map((p) => (p.id === id ? page : p)) });
-      triggerActivityUpdate();
+      if (getSessionEpoch() === startEpoch) {
+        const cache = readCache();
+        writeCache({ pages: cache.pages.map((p) => (p.id === id ? page : p)) });
+        triggerActivityUpdate();
+      }
       return { page, offline: false };
     } catch {
       const cache = readCache();
@@ -198,7 +202,9 @@ export const notesService = {
         id,
         updatedAt: new Date().toISOString(),
       } as Page;
-      writeCache({ pages: cache.pages.map((p) => (p.id === id ? merged : p)) });
+      if (getSessionEpoch() === startEpoch) {
+        writeCache({ pages: cache.pages.map((p) => (p.id === id ? merged : p)) });
+      }
       return { page: merged, offline: true };
     }
   },

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { Calendar, ViewState, CalendarViewType } from '../types/calendar';
 import { calendarService } from '../services/calendarService';
+import { getSessionEpoch } from '@/auth/sessionEpoch';
 
 interface CalendarState {
   calendars: Calendar[];
@@ -39,15 +40,18 @@ export const useCalendarStore = create<CalendarState>((set, _get) => ({
   },
 
   fetchCalendars: async () => {
+    const startEpoch = getSessionEpoch();
     set({ isLoading: true, error: null });
     try {
       const fetched = await calendarService.fetchCalendars();
+      if (getSessionEpoch() !== startEpoch) return;
       set({
         calendars: fetched,
         selectedCalendarIds: fetched.filter((c) => c.isVisible).map((c) => c.id),
         isLoading: false,
       });
     } catch (err) {
+      if (getSessionEpoch() !== startEpoch) return;
       set({
         error: err instanceof Error ? err.message : 'Failed to fetch calendars',
         isLoading: false,

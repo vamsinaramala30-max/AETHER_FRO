@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { settingsApi } from '@/api/settings.api';
+import { getSessionEpoch } from '@/auth/sessionEpoch';
 
 export interface Settings {
   theme: 'light' | 'dark' | 'system';
@@ -29,9 +30,11 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   error: null,
 
   fetchSettings: async () => {
+    const startEpoch = getSessionEpoch();
     set({ isLoading: true, error: null });
     try {
       const data = await settingsApi.getProfile();
+      if (getSessionEpoch() !== startEpoch) return;
       set({
         settings: {
           theme: data.theme || 'dark',
@@ -41,6 +44,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
         isLoading: false,
       });
     } catch {
+      if (getSessionEpoch() !== startEpoch) return;
       set({ isLoading: false });
     }
   },

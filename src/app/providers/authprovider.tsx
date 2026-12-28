@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { authService, AuthUser } from '../../auth/authservice';
+import { getSessionEpoch } from '../../auth/sessionEpoch';
 
 interface AuthContextType {
   isAuthenticated: boolean;
@@ -44,14 +45,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const refreshSession = useCallback(async (): Promise<void> => {
+    const startEpoch = getSessionEpoch();
     try {
       const { session, error } = await authService.getCurrentSession();
+      if (getSessionEpoch() !== startEpoch) return;
       if (error || !session) {
         updateUser(null);
       } else {
         updateUser(session.user);
       }
     } catch (error) {
+      if (getSessionEpoch() !== startEpoch) return;
       console.error('[AuthProvider] Session refresh failed:', error);
       updateUser(null);
     }
@@ -104,13 +108,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const initializeAuth = async () => {
+      const startEpoch = getSessionEpoch();
       try {
         const { session } = await authService.initialize();
-        if (!isMounted) return;
+        if (!isMounted || getSessionEpoch() !== startEpoch) return;
         updateUser(session?.user ?? null);
       } catch (error) {
         console.error('[AuthProvider] Initial session fetch failed:', error);
-        if (isMounted) {
+        if (isMounted && getSessionEpoch() === startEpoch) {
           updateUser(null);
         }
       } finally {

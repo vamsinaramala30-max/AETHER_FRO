@@ -40,6 +40,7 @@ interface NotificationState {
   markAsRead: (id: string) => void;
   markAllAsRead: () => void;
   dismissNotification: (id: string) => void;
+  resetLocal: () => void;
   clearAll: () => void;
 }
 
@@ -82,6 +83,7 @@ const loadInitialNotifications = (): Notification[] => {
 };
 
 import { socketClient } from '../lib/socketClient';
+import { getSessionEpoch } from '../auth/sessionEpoch';
 
 const saveNotifications = (notifications: Notification[]) => {
   try {
@@ -98,8 +100,10 @@ export const useNotificationStore = create<NotificationState>()((set) => ({
   unreadCount: initial.filter((n) => !n.read).length,
 
   fetchNotifications: async () => {
+    const startEpoch = getSessionEpoch();
     try {
       const res = await apiClient.get<any>('/notifications');
+      if (getSessionEpoch() !== startEpoch) return;
       const payload = res?.data || res;
       const items = Array.isArray(payload?.items)
         ? payload.items
@@ -201,6 +205,18 @@ export const useNotificationStore = create<NotificationState>()((set) => ({
         notifications: updated,
         unreadCount: updated.filter((n) => !n.read).length,
       };
+    });
+  },
+
+  resetLocal: () => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    set({
+      notifications: [],
+      unreadCount: 0,
     });
   },
 

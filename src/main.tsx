@@ -3,10 +3,11 @@
 import React, { StrictMode, Suspense, Component, ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 
 import { App } from './app/app';
 import { initGA, trackError } from './lib/analytics';
+import { queryClient } from './lib/queryClient';
 import './styles/global.css';
 
 // ============================================================================
@@ -15,20 +16,6 @@ import './styles/global.css';
 
 // Initialize Google Analytics early in the app lifetime
 initGA();
-
-/**
- * Global TanStack Query Client configured for production performance and caching.
- */
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60 * 5, // 5 minutes
-      gcTime: 1000 * 60 * 30, // 30 minutes
-      retry: 2,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
 
 // ============================================================================
 // Error Boundary Component

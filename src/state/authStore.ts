@@ -1,9 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { useAIStore } from '../ai/ai-store';
+import { clearUserSession, registerAuthStateResetter } from '../auth/clearUserSession';
 import { useNotificationStore } from './notificationStore';
-import { useProjectStore } from './projectStore';
-import { useAutomationStore } from './automationStore';
 
 export interface User {
   id: string;
@@ -58,27 +56,7 @@ export const useAuthStore = create<AuthState>()(
       setError: (error) => set({ error, isLoading: false }),
 
       logout: () => {
-        try {
-          localStorage.removeItem('aether_access_token');
-          localStorage.removeItem('aether_refresh_token');
-          localStorage.removeItem('aether_auth_user');
-          localStorage.removeItem('aether-auth-token');
-          localStorage.removeItem('auth_token');
-          localStorage.removeItem('aether_token');
-          localStorage.removeItem('aether-auth-storage');
-          localStorage.removeItem('aether_notifications');
-          localStorage.removeItem('focus-timer-history');
-          localStorage.removeItem('aether_focus_history_v2');
-
-          useAIStore.getState().resetStore();
-          useNotificationStore.getState().clearAll();
-          useProjectStore.getState().setProjects([]);
-          useAutomationStore.getState().setWorkflows([]);
-        } catch {
-          // Ignore cleanup errors
-        }
-
-        set({ user: null, token: null, isAuthenticated: false, error: null, isLoading: false });
+        clearUserSession();
       },
     }),
     {
@@ -92,3 +70,13 @@ export const useAuthStore = create<AuthState>()(
     },
   ),
 );
+
+registerAuthStateResetter(() => {
+  useAuthStore.setState({
+    user: null,
+    token: null,
+    isAuthenticated: false,
+    error: null,
+    isLoading: false,
+  });
+});
